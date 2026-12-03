@@ -16,11 +16,8 @@ import zipfile
 # change_filament_gcode template (";=P1S 20251031=", ";===== A1 ..."). Longest first so "X1C" wins over "X1".
 KNOWN_MODELS = ("A1 mini", "X1E", "X1C", "P1P", "P1S", "P2S", "H2D", "H2S", "H2C", "X1", "A1")
 
-# Filament density in g/cm³ by type, for turning extrusion length into grams. Close enough for a split by
-# feature; the slicer's own per-filament total is reported beside it.
-DENSITY = {"PLA": 1.26, "PETG": 1.27, "ABS": 1.05, "ASA": 1.07, "TPU": 1.22, "PC": 1.20, "PA": 1.14}
-DEFAULT_DENSITY = 1.24
-FILAMENT_DIAMETER_MM = 1.75
+DEFAULT_DENSITY = 1.24  # g/cm³, when the file doesn't say
+DEFAULT_DIAMETER = 1.75  # mm
 
 HEADER_KEYS = (
     "printer_model", "printer_settings_id", "curr_bed_type", "nozzle_diameter", "flush_multiplier",
@@ -101,10 +98,9 @@ def analyse(path: str, plate: int | None = None) -> dict:
         used[int(m.group(1))] = {"type": m.group(2), "color": m.group(3), "g": float(m.group(4))}
     a["filaments"] = used
 
-    types = [f["type"] for f in used.values()] or [(a.get("filament_type") or "").split(";")[0]]
-    density = DENSITY.get(types[0].upper(), DEFAULT_DENSITY) if types and types[0] else DEFAULT_DENSITY
-    grams_per_mm = 3.141592653589793 * (FILAMENT_DIAMETER_MM / 2) ** 2 * density / 1000
-    a["grams"] = {k: round(v * grams_per_mm, 1) for k, v in _extrusion_by_feature(g).items()}
+    a["grams_by_slot"] = grams_by_slot(g)
+    a["grams"] = {k: round(sum(slot.get(k, 0.0) for slot in a["grams_by_slot"].values()), 1) for k in KINDS}
+    a["grams"] = {k: v for k, v in a["grams"].items() if v}
     a["changes"] = max(0, len(re.findall(r"^M620 S\d+A", g, re.M)) - 1)
 
     objs = [o for o in pj.get("bbox_objects", []) if o.get("name") != "wipe_tower"]
@@ -120,30 +116,131 @@ def analyse(path: str, plate: int | None = None) -> dict:
     return a
 
 
-def _extrusion_by_feature(g: str) -> dict[str, float]:
-    """Extruded length (mm of filament) per kind: model, purge, prime tower, supports, brim, prime line."""
-    feat, flushing, e = "", False, {}
-    for line in g.splitlines():
-        if line.startswith("; FEATURE:"):
-            feat = line[10:].strip()
-        elif line.startswith("; FLUSH_START"):  # whole-line markers only: the config header quotes both
-            flushing = True
-        elif line.startswith("; FLUSH_END"):
-            flushing = False
-        elif line.startswith(("G1", "G2", "G3")) and " E" in line:
-            m = re.search(r" E(-?[\d.]+)", line)
-            if not m:
-                continue
-            kind = (
-                "purge" if flushing
-                else "prime tower" if feat == "Prime tower"
-                else "supports" if "Support" in feat
-                else "brim" if ("Brim" in feat or "Skirt" in feat)
-                else "prime line" if feat == "Custom"
-                else "model"
-            )
-            e[kind] = e.get(kind, 0.0) + float(m.group(1))
-    return e
+# Where a length of filament goes. "model" ends up in the part; the rest doesn't.
+KINDS = ("model", "purge", "prime tower", "supports", "brim", "prime line")
+
+# `; FEATURE:` names (lower case) that aren't the part. Bambu Studio and OrcaSlicer write the same names;
+# "wipe tower" is the PrusaSlicer family's. A raft is support under the part.
+FEATURE_KIND = {
+    "support": "supports", "support interface": "supports", "support transition": "supports", "raft": "supports",
+    "brim": "brim", "skirt": "brim",
+    "prime tower": "prime tower", "wipe tower": "prime tower",
+    "custom": "prime line",
+}
+_E = re.compile(r"(?:^|\s)E(-?\d*\.?\d+)", re.I)
+
+
+def extrusion_by_slot(lines) -> dict[int, dict[str, float]]:
+    """Net filament fed (mm) per AMS slot (0-based) and kind, walking the G-code once.
+
+    - The slot loaded is the last `M620 S<n>` (S255 unloads).
+    - E is relative unless `M82` switched it to absolute; `G92 E` moves the origin without feeding.
+    - Between `; FLUSH_START` and `; FLUSH_END`, and `; NOZZLE_CHANGE_START`/`_END` (dual-nozzle printers),
+      the filament is purge, whatever feature it sits in.
+    - `;VG1 E..` lines between `; VFLUSH_START` and `; VFLUSH_END` are a flush the firmware runs itself; they
+      count as purge although they're comments.
+    - Between `M628 S1` and `M629` the printer feeds back what the filament cut pulled out, so it isn't counted.
+    - Before the first `; FEATURE:`, and in `; FEATURE: Custom`, it's the prime line.
+    """
+    slot: int | None = None
+    relative, pos = True, 0.0
+    feature: str | None = None
+    flush = nozzle = vflush = reload = False
+    out: dict[int, dict[str, float]] = {}
+
+    def add(mm: float, kind: str) -> None:
+        if slot is not None:
+            d = out.setdefault(slot, {})
+            d[kind] = d.get(kind, 0.0) + mm
+
+    def kind_now() -> str:
+        if flush or nozzle:
+            return "purge"
+        if feature is None:
+            return "prime line"
+        return FEATURE_KIND.get(feature, "model")
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if line[0] == ";":
+            if line.startswith("; FEATURE:"):
+                feature = line[10:].strip().lower()
+            elif line.startswith("; FLUSH_START"):
+                flush = True
+            elif line.startswith("; FLUSH_END"):
+                flush = False
+            elif line.startswith("; NOZZLE_CHANGE_START"):
+                nozzle = True
+            elif line.startswith("; NOZZLE_CHANGE_END"):
+                nozzle = False
+            elif line.startswith("; VFLUSH_START"):
+                vflush = True
+            elif line.startswith("; VFLUSH_END"):
+                vflush = False
+            elif vflush and line.startswith(";VG1 "):
+                m = _E.search(line[4:])
+                if m:
+                    add(float(m.group(1)), "purge")
+            continue
+        words = line.split(";", 1)[0].split()
+        if not words:
+            continue
+        cmd = words[0].upper()
+        if cmd == "M620":
+            for w in words[1:]:
+                if w[:1].upper() == "S":
+                    if w[1:] == "255":
+                        slot = None
+                    elif (m := re.match(r"\d+", w[1:])):
+                        slot = int(m.group(0))
+        elif cmd == "M628":
+            reload = "S1" in (w.upper() for w in words[1:])
+        elif cmd == "M629":
+            reload = False
+        elif cmd in ("M82", "M83"):
+            relative = cmd == "M83"
+        elif cmd in ("G0", "G1", "G2", "G3", "G92"):
+            for w in words[1:]:
+                if w[:1].upper() != "E":
+                    continue
+                try:
+                    e = float(w[1:])
+                except ValueError:
+                    continue
+                if cmd == "G92":
+                    pos = e
+                    continue
+                delta = e if relative else e - pos
+                pos = pos + e if relative else e
+                if not reload:
+                    add(delta, kind_now())
+    return out
+
+
+def _per_filament(g: str, key: str, default: float) -> list[float]:
+    vals = []
+    for v in re.split(r"[,;]", _header(g, key) or ""):
+        try:
+            vals.append(float(v))
+        except ValueError:
+            continue
+    return vals or [default]
+
+
+def grams_by_slot(g: str) -> dict[int, dict[str, float]]:
+    """Grams per slot (1-based) and kind, with each filament's own diameter and density from the file.
+    A kind never reads below zero (a part can end on a retraction it never fed)."""
+    dens = _per_filament(g, "filament_density", DEFAULT_DENSITY)
+    dias = _per_filament(g, "filament_diameter", DEFAULT_DIAMETER)
+    out = {}
+    for slot, kinds in sorted(extrusion_by_slot(g.splitlines()).items()):
+        d = dens[slot] if slot < len(dens) and dens[slot] > 0 else dens[0]
+        dia = dias[slot] if slot < len(dias) and dias[slot] > 0 else dias[0]
+        per_mm = 3.141592653589793 * (dia / 2) ** 2 * d / 1000
+        out[slot + 1] = {k: round(max(mm * per_mm, 0.0), 2) for k, mm in kinds.items()}
+    return out
 
 
 def duration_seconds(text: str | None) -> int:
