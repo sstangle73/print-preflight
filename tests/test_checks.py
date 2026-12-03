@@ -86,6 +86,44 @@ def test_reader_facts(tmp_path):
     assert a["grams"]["purge"] > 0
 
 
+def test_reload_after_cut_is_not_counted(tmp_path):
+    a = reader.analyse(make_3mf(tmp_path / "r.gcode.3mf", changes=2))
+    per_mm = 3.141592653589793 * 0.875 ** 2 * 1.26 / 1000
+    # prime tower: 2 changes x 20 mm; the 18 mm reloads are left out
+    assert abs(a["grams"]["prime tower"] - round(40 * per_mm, 1)) < 0.05
+    assert abs(a["grams"]["purge"] - round(100 * per_mm, 1)) < 0.05
+    assert set(a["grams_by_slot"]) == {1, 2}
+
+
+def test_extrusion_rules():
+    g = """
+M620 S0A
+G1 E5
+; FEATURE: Outer wall
+M82
+G92 E0
+G1 X1 E10
+G1 X2 E15
+G1 E14
+M83
+; FEATURE: Support interface
+G1 E3
+; FEATURE: Wipe tower
+G1 E2
+; NOZZLE_CHANGE_START
+G1 E4
+; NOZZLE_CHANGE_END
+; VFLUSH_START
+;VG1 E7
+; VFLUSH_END
+G1 E1 ; inline comment E99
+M620 S255
+G1 E50
+""".splitlines()
+    out = reader.extrusion_by_slot(g)
+    assert out == {0: {"prime line": 5, "model": 14, "supports": 3, "prime tower": 3, "purge": 11}}
+
+
 def test_model_names():
     assert reader.norm_model("Bambu Lab A1 mini") == "A1MINI"
     assert reader.model_token(";===== A1 mini =====") == "A1 mini"

@@ -28,11 +28,14 @@ def gcode(printer=P1S, bed=55, bed_type="High Temp Plate", flush="0.4", nozzle="
         "; layer_height = 0.2",
         "; max_z_height = 20",
         f"; change_filament_gcode = {printer['change']}\\nM620 S[next_extruder]A\\n; FLUSH_START\\n; FLUSH_END",
+        "; filament_density = 1.26,1.26",
+        "; filament_diameter = 1.75,1.75",
         "; CONFIG_BLOCK_END",
         f"M140 S{bed}",
         f"M190 S{bed}",
+        "M620 S0A",
         "; FEATURE: Custom",
-        "G1 X1 E10",
+        "G1 X1 E40",
         "; FEATURE: Outer wall",
         "G1 X2 E400",
     ]
@@ -40,9 +43,10 @@ def gcode(printer=P1S, bed=55, bed_type="High Temp Plate", flush="0.4", nozzle="
         lines += ["; FEATURE: Brim", "G1 X3 E20"]
     if supports:
         lines += ["; FEATURE: Support", "G1 X3 E30"]
-    for i in range(changes + 1):
-        lines += [f"M620 S{i % 2}A", "; FEATURE: Prime tower", "; FLUSH_START", "G1 E50", "; FLUSH_END",
-                  "G1 X5 E20", "; FEATURE: Outer wall", "G1 X6 E100"]
+    for i in range(changes):
+        # a colour change: cut, reload what the cut pulled back (nets to nothing), purge, prime tower, part
+        lines += [f"M620 S{(i + 1) % 2}A", "M628 S1", "G1 E18", "M629", "; FEATURE: Prime tower",
+                  "; FLUSH_START", "G1 E50", "; FLUSH_END", "G1 X5 E20", "; FEATURE: Outer wall", "G1 X6 E100"]
     lines += ["M140 S0"]
     return "\n".join(lines) + "\n"
 
