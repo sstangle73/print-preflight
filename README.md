@@ -45,13 +45,15 @@ Pre-flight for my P1S, read from the sliced file itself:
   ✓ ...
 Size: 119 x 119 x 26 mm (4.7 x 4.7 x 1.0 in), the whole layout of 2 parts (...)
 Time: 3 h 43 m, done about 10:14 PM if started at 6:32 PM
-Total about 46.2 g: model 18.4, purge 17.0, prime tower 10.3, brim 0.2, prime line 0.3
+Total about 40.8 g: model 18.4, purge 17.0, prime tower 4.8, brim 0.2, prime line 0.4
   Supports: none
   Brim: YES, 0.2 g (brim ears)
 Colour changes: 100
 Colours: ■ black PLA A2 26.7 g; ▢ white PLA A1 14.5 g
 Bed 55 °C, Smooth PEI, 0.2 mm layers.
 ```
+
+The grams come from walking the G-code the way the printer feeds it, per AMS slot with each filament's own density and diameter. Purges (including a dual-nozzle printer's nozzle-change purge and the firmware's own flushes) are split out from the part, the prime tower, supports, brim and prime line. The filament fed back after each cut isn't counted twice. The rules follow [Bambuddy's filament breakdown](https://github.com/maziggy/bambuddy/pull/3811), written independently. On a real P1S file the total lands within half a gram of the slicer's own.
 
 Every colour name comes with a shape (■ ▢ ● ▲ ★ ✚ ◆ ⬟ ♥ ◇), so the card doesn't depend on telling colours apart. It also prints a one-line caption for a chat message.
 
