@@ -1,5 +1,12 @@
 # Lint and test on every push and merge request. ECR Public's copy of the Docker Official image, outside Docker
 # Hub's anonymous pull limit.
+# The shared secret scan of each MR's new commits and of pushes to main
+# (sstangle73/ci-templates, gitleaks.yml; Steven, 2026-12-14: "All active GitLab repos").
+include:
+  - project: sstangle73/ci-templates
+    ref: main
+    file: gitleaks.yml
+
 image: public.ecr.aws/docker/library/python:3.13-slim
 
 # One pipeline per push: the merge request's own while a branch has an open MR (the branch pipeline would run the same
